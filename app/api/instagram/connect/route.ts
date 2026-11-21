@@ -1,9 +1,15 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { canManageWorkspace, getCurrentWorkspaceContext } from "@/lib/workspace-access";
 import { getBaseUrl, getMissingInstagramOAuthEnv } from "@/lib/env";
 import { createOAuthState, getAuthorizationUrl } from "@/lib/meta/oauth";
 
-export async function GET() {
+/**
+ * Starts the Instagram OAuth flow. Connecting an account that is already
+ * connected is the reconnect: the callback upserts the same row, so campaigns
+ * and history are kept. `?reauth=1` (used by the dead-account banner) makes
+ * Instagram ask which account to log in as.
+ */
+export async function GET(request: NextRequest) {
   const context = await getCurrentWorkspaceContext();
   if (!context) {
     return NextResponse.redirect(`${getBaseUrl()}/login`);
@@ -27,5 +33,9 @@ export async function GET() {
   const redirectUri = `${getBaseUrl()}/api/instagram/callback`;
   const state = createOAuthState(context.workspaceId);
 
-  return NextResponse.redirect(getAuthorizationUrl(redirectUri, state));
+  const forceReauth = request.nextUrl.searchParams.get("reauth") === "1";
+
+  return NextResponse.redirect(
+    getAuthorizationUrl(redirectUri, state, { forceReauth })
+  );
 }

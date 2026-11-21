@@ -3,12 +3,16 @@
 import { useState } from "react";
 import Sidebar from "@/components/sidebar";
 import TopBar from "@/components/top-bar";
+import DeadAccountsBanner, {
+  type DeadAccount,
+} from "@/components/dead-accounts-banner";
 
 interface DashboardShellProps {
   children: React.ReactNode;
   workspaceName: string;
   instagramUsername: string | null;
   instagramAccountCount: number;
+  deadAccounts?: DeadAccount[];
 }
 
 export default function DashboardShell({
@@ -16,6 +20,7 @@ export default function DashboardShell({
   workspaceName,
   instagramUsername,
   instagramAccountCount,
+  deadAccounts = [],
 }: DashboardShellProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -35,7 +40,10 @@ export default function DashboardShell({
         />
 
         <main className="flex-1 overflow-y-auto">
-          <div className="px-4 lg:px-8 py-6 max-w-7xl mx-auto">{children}</div>
+          <div className="px-4 lg:px-8 py-6 max-w-7xl mx-auto">
+            <DeadAccountsBanner accounts={deadAccounts} />
+            {children}
+          </div>
         </main>
       </div>
     </div>

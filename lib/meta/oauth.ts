@@ -69,7 +69,11 @@ export function verifyOAuthState(state: string | null): OAuthStatePayload | null
   }
 }
 
-export function getAuthorizationUrl(redirectUri: string, state: string): string {
+export function getAuthorizationUrl(
+  redirectUri: string,
+  state: string,
+  options: { forceReauth?: boolean } = {}
+): string {
   const params = new URLSearchParams({
     client_id: requireEnv("INSTAGRAM_APP_ID"),
     redirect_uri: redirectUri,
@@ -78,6 +82,10 @@ export function getAuthorizationUrl(redirectUri: string, state: string): string 
     response_type: "code",
     state,
   });
+  // Makes Instagram ask which account to log in as, instead of silently
+  // reusing whichever one the browser is signed into. Needed to reconnect a
+  // specific dead account when several are connected.
+  if (options.forceReauth) params.set("force_reauth", "true");
 
   return `${INSTAGRAM_OAUTH_URL}?${params.toString()}`;
 }
