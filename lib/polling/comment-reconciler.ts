@@ -36,6 +36,7 @@ import {
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { PRIORITY_COMMENT } from "@/lib/queue/priority";
+import { getInvalidTokens } from "@/lib/ops/token-health";
 
 // Only consider comments from the last few days — older ones are outside
 // Instagram's private-reply window anyway, so a DM to them would just fail.
@@ -108,8 +109,16 @@ export async function reconcileComments(): Promise<void> {
 
   const sinceMs = Date.now() - LOOKBACK_HOURS * 60 * 60 * 1000;
   const tokenCache = new Map<string, string | null>();
+  // Accounts Meta has logged out. Polling them only earns a 190 per call every
+  // sweep, and repeated invalid-token calls are what gets an account flagged
+  // harder. After a reconnect clears the marker, the lookback window picks up
+  // whatever was commented meanwhile.
+  const deadAccountIds = new Set(
+    (await getInvalidTokens()).map((t) => t.instagramAccountId)
+  );
 
   for (const automation of automations) {
+    if (deadAccountIds.has(automation.instagramAccount.id)) continue;
     const stat = await sweepCampaign(automation, sinceMs, tokenCache).catch(
       (error): SweepStat => ({
         ...emptyStat(automation.name, automation.keywords.join(",")),

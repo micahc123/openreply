@@ -8,6 +8,7 @@ import {
   REEL_ATTACH_INTERVAL_MS,
   FOLLOWER_SNAPSHOT_INTERVAL_MS,
   PUBLISH_INTERVAL_MS,
+  TOKEN_CHECK_INTERVAL_MS,
 } from "@/lib/ops/cron-ping";
 import os from "node:os";
 
@@ -86,6 +87,15 @@ const publishTimer = setInterval(
   PUBLISH_INTERVAL_MS
 );
 
+// Live token probe: catches accounts Meta has logged out (password change,
+// security reset) even when no DM has failed yet. First run ~2 min after boot,
+// staggered off the other pings, then every 6 hours.
+setTimeout(() => void pingCronRoute("/api/cron/check-tokens"), 135_000);
+const tokenCheckTimer = setInterval(
+  () => void pingCronRoute("/api/cron/check-tokens"),
+  TOKEN_CHECK_INTERVAL_MS
+);
+
 async function shutdown(signal: string) {
   console.log(`[DM Worker] ${signal} received, closing worker`);
   clearInterval(heartbeatTimer);
@@ -94,6 +104,7 @@ async function shutdown(signal: string) {
   clearInterval(reelAttachTimer);
   clearInterval(followerSnapshotTimer);
   clearInterval(publishTimer);
+  clearInterval(tokenCheckTimer);
   await worker.close();
   process.exit(0);
 }

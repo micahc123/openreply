@@ -1,13 +1,13 @@
 import { prisma } from "@/lib/db/client";
-import { isTokenInvalid } from "@/lib/ops/token-health";
+import { getTokenInvalid, isTokenInvalid } from "@/lib/ops/token-health";
 
 export type TokenProblem = "missing" | "expired" | "invalid";
 
 /**
  * Why this account cannot send right now, or null when it can.
  *
- * "invalid" is the Redis marker the worker sets on a Meta 190 (password change,
- * security action). It outlives a still-future tokenExpiresAt, which is why
+ * "invalid" is the Redis marker set on a Meta 190 (password change, security
+ * action), by a failed send or by the live probe (lib/ops/token-probe.ts). It outlives a still-future tokenExpiresAt, which is why
  * expiry alone is not enough to call a token healthy.
  */
 export async function getTokenProblem(
@@ -18,6 +18,27 @@ export async function getTokenProblem(
   if (account.tokenExpiresAt && account.tokenExpiresAt <= now) return "expired";
   if (await isTokenInvalid(account.id)) return "invalid";
   return null;
+}
+
+/**
+ * getTokenProblem plus, for an "invalid" token, when it was first seen dead and
+ * Meta's reason. Reads the same marker the live probe and the send path set.
+ */
+export async function getTokenStatus(
+  account: { id: string; accessToken: string; tokenExpiresAt: Date | null },
+  now: Date = new Date()
+): Promise<{
+  tokenProblem: TokenProblem | null;
+  tokenInvalidSince: string | null;
+  tokenInvalidReason: string | null;
+}> {
+  const tokenProblem = await getTokenProblem(account, now);
+  const marker = tokenProblem === "invalid" ? await getTokenInvalid(account.id) : null;
+  return {
+    tokenProblem,
+    tokenInvalidSince: marker?.since ?? null,
+    tokenInvalidReason: marker?.message ?? null,
+  };
 }
 
 /** "@KeithAI_ " → "KeithAI_" */

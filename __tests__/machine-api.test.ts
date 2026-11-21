@@ -17,7 +17,7 @@ type AutomationRow = Record<string, unknown> & {
   trackedLinks: LinkRow[];
 };
 
-const { mockPrisma, mockIsTokenInvalid, db } = vi.hoisted(() => ({
+const { mockPrisma, mockIsTokenInvalid, mockGetTokenInvalid, mockCheckAllTokens, db } = vi.hoisted(() => ({
   mockPrisma: {
     instagramAccount: { findMany: vi.fn() },
     automation: {
@@ -29,11 +29,17 @@ const { mockPrisma, mockIsTokenInvalid, db } = vi.hoisted(() => ({
     },
   },
   mockIsTokenInvalid: vi.fn(),
+  mockGetTokenInvalid: vi.fn((): Promise<unknown> => Promise.resolve(null)),
+  mockCheckAllTokens: vi.fn(async (): Promise<unknown[]> => []),
   db: { automations: [] as AutomationRow[], seq: 0 },
 }));
 
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
-vi.mock("@/lib/ops/token-health", () => ({ isTokenInvalid: mockIsTokenInvalid }));
+vi.mock("@/lib/ops/token-health", () => ({
+  isTokenInvalid: mockIsTokenInvalid,
+  getTokenInvalid: mockGetTokenInvalid,
+}));
+vi.mock("@/lib/ops/token-probe", () => ({ checkAllTokens: mockCheckAllTokens }));
 
 import { GET as getAccounts } from "../app/api/automations/machine/accounts/route";
 import { POST as upsert } from "../app/api/automations/machine/upsert/route";
@@ -70,9 +76,9 @@ function request(
 
 const callUpsert = (body: unknown, auth?: string | null) =>
   upsert(request("/api/automations/machine/upsert", { body, auth }));
-const callAccounts = (auth?: string | null) =>
+const callAccounts = (auth?: string | null, query = "") =>
   getAccounts(
-    request("/api/automations/machine/accounts", { method: "GET", auth })
+    request(`/api/automations/machine/accounts${query}`, { method: "GET", auth })
   );
 
 const baseBody = {
@@ -260,6 +266,50 @@ describe("GET /api/automations/machine/accounts", () => {
       expect.objectContaining({ id: "acct_dead", tokenOk: false, tokenProblem: "invalid" }),
     ]);
     expect(JSON.stringify(body)).not.toContain("encrypted");
+  });
+
+  it("says since when an invalid token has been dead, and why", async () => {
+    mockPrisma.instagramAccount.findMany.mockResolvedValue([
+      { ...keithAccount, instagramId: "ig_1", name: null, connectedAt: new Date() },
+    ]);
+    mockIsTokenInvalid.mockResolvedValue(true);
+    mockGetTokenInvalid.mockResolvedValue({
+      instagramAccountId: "acct_keith",
+      username: "keithai_",
+      message: "The session has been invalidated",
+      since: "2026-11-21T01:00:00.000Z",
+    });
+
+    const body = await (await callAccounts()).json();
+    expect(body.data[0]).toMatchObject({
+      tokenOk: false,
+      tokenProblem: "invalid",
+      tokenInvalidSince: "2026-11-21T01:00:00.000Z",
+      tokenInvalidReason: "The session has been invalidated",
+    });
+    expect(mockCheckAllTokens).not.toHaveBeenCalled();
+    expect(body.data[0]).not.toHaveProperty("tokenProbe");
+  });
+
+  it("probes Meta first with ?verify=1 and reports each result", async () => {
+    mockPrisma.instagramAccount.findMany.mockResolvedValue([
+      { ...keithAccount, instagramId: "ig_1", name: null, connectedAt: new Date() },
+    ]);
+    mockIsTokenInvalid.mockResolvedValue(false);
+    mockCheckAllTokens.mockResolvedValue([
+      { instagramAccountId: "acct_keith", username: "keithai_", status: "ok" },
+    ]);
+
+    const body = await (await callAccounts(undefined, "?verify=1")).json();
+    expect(mockCheckAllTokens).toHaveBeenCalledTimes(1);
+    expect(body.verifiedAt).toEqual(expect.any(String));
+    expect(body.data[0]).toMatchObject({ tokenOk: true, tokenProbe: "ok" });
+  });
+
+  it("does not probe without a valid key", async () => {
+    const res = await callAccounts("Bearer wrong", "?verify=1");
+    expect(res.status).toBe(401);
+    expect(mockCheckAllTokens).not.toHaveBeenCalled();
   });
 });
 

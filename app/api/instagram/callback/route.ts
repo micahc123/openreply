@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
 import { clearTokenInvalid } from "@/lib/ops/token-health";
+import { replayHeldDms } from "@/lib/ops/held-dms";
 import { getBaseUrl } from "@/lib/env";
 import { canConnectInstagramAccount } from "@/lib/instagram-accounts";
 import { getLongLivedToken, getUserInfo, subscribeInstagramAccountToWebhooks } from "@/lib/meta/client";
@@ -111,6 +112,15 @@ export async function GET(request: NextRequest) {
     // send again — the marker could only be cleared by a successful send that
     // the marker itself was preventing. Clearing it here breaks that deadlock.
     await clearTokenInvalid(account.id);
+
+    // Comments that arrived while the token was dead were held, not failed.
+    // Send them now (only those inside Meta's 7-day window, one per comment).
+    // A replay problem must never turn a good reconnect into an error page.
+    try {
+      await replayHeldDms(account.id);
+    } catch (replayError) {
+      console.error("[Instagram Callback] Replaying held DMs failed:", replayError);
+    }
 
     return NextResponse.redirect(`${baseUrl}/dashboard?connected=true`);
   } catch (err) {

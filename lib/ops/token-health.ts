@@ -12,18 +12,22 @@
  * wasted API call per comment. The outage was invisible until someone noticed
  * DMs had stopped.
  *
- * So a 190 now: marks the account in Redis (short TTL, refreshed on each
- * occurrence), records ONE OperationalEvent per hour per account so the log
- * shows the cause without 578 duplicates, and flips /api/health to degraded so
- * it is externally monitorable.
+ * So a 190 now: marks the account in Redis, records ONE OperationalEvent per
+ * hour per account so the log shows the cause without 578 duplicates, and flips
+ * /api/health to degraded so it is externally monitorable.
+ *
+ * The marker has NO TTL. It used to expire after 3 h, which made a dead account
+ * that stopped getting comments look healthy again while it was still dead. A
+ * 190 never heals by itself: only a reconnect (the OAuth callback), a later
+ * successful send, or a passing live probe (lib/ops/token-probe.ts) clears it.
+ * The first time an account goes dead, NOTIFY_WEBHOOK_URL is told once.
  */
 
 import { prisma } from "@/lib/db/client";
 import { getRedisConnection } from "@/lib/queue/client";
+import { notifyTokenDead } from "@/lib/ops/notify";
 
 const KEY_PREFIX = "health:token-invalid:";
-/** Long enough to survive a quiet period, short enough to self-clear on fix. */
-const TTL_SECONDS = 3 * 60 * 60;
 /** One OperationalEvent per account per hour, not one per failed send. */
 const EVENT_THROTTLE_SECONDS = 60 * 60;
 
@@ -32,6 +36,8 @@ export interface InvalidToken {
   username: string;
   message: string;
   since: string;
+  /** What noticed it: a failed DM send, or the scheduled live probe. */
+  detectedBy?: "send" | "probe";
 }
 
 export async function recordTokenInvalid(params: {
@@ -39,6 +45,7 @@ export async function recordTokenInvalid(params: {
   username: string;
   workspaceId: string;
   message: string;
+  detectedBy?: "send" | "probe";
 }): Promise<void> {
   const redis = getRedisConnection();
   const key = `${KEY_PREFIX}${params.instagramAccountId}`;
@@ -52,8 +59,18 @@ export async function recordTokenInvalid(params: {
       // Keep the ORIGINAL time so the alert shows how long it has been broken,
       // not when it last retried.
       since: existing ? (JSON.parse(existing) as InvalidToken).since : new Date().toISOString(),
+      detectedBy: params.detectedBy ?? "send",
     };
-    await redis.set(key, JSON.stringify(payload), "EX", TTL_SECONDS);
+    // No TTL: see the header comment. A plain SET also drops the TTL that
+    // markers written by older code still carry.
+    await redis.set(key, JSON.stringify(payload));
+
+    // Tell a human once per outage, not once per failed send. NX makes this
+    // atomic across concurrent worker jobs; the key is removed on recovery.
+    const firstAlert = await redis.set(`${key}:notified`, "1", "NX");
+    if (firstAlert) {
+      await notifyTokenDead({ username: params.username, message: params.message });
+    }
 
     // Throttle the DB event separately: the Redis key is refreshed constantly,
     // but the operational log should get one row an hour, not hundreds.
@@ -78,12 +95,32 @@ export async function recordTokenInvalid(params: {
   }
 }
 
-/** Clear the marker once a send succeeds again. */
-export async function clearTokenInvalid(instagramAccountId: string): Promise<void> {
+/**
+ * Clear the marker once the token is proven alive again (a successful send, a
+ * passing probe, or a reconnect). Returns true when a marker was actually set,
+ * so callers can tell "recovered" apart from "was never broken".
+ */
+export async function clearTokenInvalid(instagramAccountId: string): Promise<boolean> {
   try {
-    await getRedisConnection().del(`${KEY_PREFIX}${instagramAccountId}`);
+    const redis = getRedisConnection();
+    const key = `${KEY_PREFIX}${instagramAccountId}`;
+    const removed = await redis.del(key);
+    await redis.del(`${key}:event`, `${key}:notified`);
+    return removed > 0;
   } catch {
-    /* ignore */
+    return false;
+  }
+}
+
+/** The marker for one account, or null when it is not known to be dead. */
+export async function getTokenInvalid(
+  instagramAccountId: string
+): Promise<InvalidToken | null> {
+  try {
+    const raw = await getRedisConnection().get(`${KEY_PREFIX}${instagramAccountId}`);
+    return raw ? (JSON.parse(raw) as InvalidToken) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -93,7 +130,8 @@ export async function getInvalidTokens(): Promise<InvalidToken[]> {
     const keys = await redis.keys(`${KEY_PREFIX}*`);
     const out: InvalidToken[] = [];
     for (const k of keys) {
-      if (k.endsWith(":event")) continue;
+      // Skip the ":event" / ":notified" companion keys.
+      if (k.slice(KEY_PREFIX.length).includes(":")) continue;
       const raw = await redis.get(k);
       if (raw) out.push(JSON.parse(raw) as InvalidToken);
     }

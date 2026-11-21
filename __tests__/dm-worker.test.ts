@@ -130,6 +130,8 @@ vi.mock("bullmq", () => {
 });
 
 import { createDMWorker } from "../lib/queue/dm-worker";
+import { TokenExpiredError } from "@/lib/meta/client";
+import { HELD_DM_MESSAGE } from "../lib/ops/held-dms";
 
 const usagePeriodStart = new Date("2026-05-01T00:00:00.000Z");
 
@@ -505,6 +507,40 @@ describe("DM Worker — Full Pipeline", () => {
         errorMessage: "API Error",
       }),
     });
+  });
+
+  // Meta killed the session (password change, security reset). The DM is not
+  // bad, the token is: hold the comment so a reconnect can still serve it,
+  // and don't rethrow into BullMQ retries that would hit the same dead token.
+  it("holds the comment instead of failing it when Meta returns 190", async () => {
+    mockSendPrivateReply.mockRejectedValue(
+      new TokenExpiredError("The session has been invalidated")
+    );
+
+    const processor = getProcessor();
+
+    await expect(processor(createMockJob())).resolves.toBeUndefined();
+    expect(mockReleaseWorkspaceDMReservation).toHaveBeenCalledWith(
+      "workspace_123",
+      usagePeriodStart
+    );
+    expect(mockPrisma.dmLog.update).toHaveBeenLastCalledWith({
+      where: {
+        automationId_commentId: {
+          automationId: "auto_789",
+          commentId: "comment_555",
+        },
+      },
+      data: expect.objectContaining({
+        status: "PENDING",
+        errorMessage: HELD_DM_MESSAGE,
+      }),
+    });
+    expect(mockPrisma.dmLog.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "FAILED" }),
+      })
+    );
   });
 
   it("should handle missing access token", async () => {

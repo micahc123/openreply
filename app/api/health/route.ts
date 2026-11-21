@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db/client";
 import { getDMQueue, getRedisConnection } from "@/lib/queue/client";
 import { getWorkerHealth } from "@/lib/ops/worker-health";
 import { getInvalidTokens } from "@/lib/ops/token-health";
+import { getLastTokenProbeAt } from "@/lib/ops/token-probe";
 
 export const runtime = "nodejs";
 // Health must reflect live state (worker heartbeat, queue depth), never a
@@ -58,7 +59,7 @@ async function checkQueue(): Promise<HealthCheck & { counts?: unknown }> {
 }
 
 export async function GET() {
-  const [database, redis, queue, worker, invalidTokens] = await Promise.all([
+  const [database, redis, queue, worker, invalidTokens, lastProbeAt] = await Promise.all([
     checkDatabase(),
     checkRedis(),
     checkQueue(),
@@ -69,12 +70,17 @@ export async function GET() {
       error: error instanceof Error ? error.message : "Worker check failed",
     })),
     getInvalidTokens(),
+    getLastTokenProbeAt(),
   ]);
 
   // A dead Instagram token fails every send while every other check stays
-  // green, so it has to be its own signal or the outage is invisible.
+  // green, so it has to be its own signal or the outage is invisible. The list
+  // comes from failed sends AND the worker's 6-hourly live probe, so a dead
+  // account with no recent comments still shows up; lastProbeAt says how
+  // fresh that check is.
   const tokens = {
     status: invalidTokens.length === 0 ? "ok" : "error",
+    lastProbeAt,
     ...(invalidTokens.length > 0 ? { invalid: invalidTokens } : {}),
   };
 

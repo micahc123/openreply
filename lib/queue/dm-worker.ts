@@ -25,6 +25,7 @@ import {
   clearTokenInvalid,
   isTokenInvalid,
 } from "@/lib/ops/token-health";
+import { HELD_DM_MESSAGE } from "@/lib/ops/held-dms";
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
@@ -347,18 +348,14 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     //      kind of behaviour that gets an account flagged harder.
     //   3. The comment's one private-reply slot stays unused, so the person can
     //      actually be served once the owner reconnects.
-    // Left PENDING (not FAILED) precisely so it is easy to find and re-serve.
+    // Held as PENDING (not FAILED): reconnecting replays it (lib/ops/held-dms.ts).
     if (await isTokenInvalid(automation.instagramAccountId)) {
       await prisma.dmLog
         .update({
           where: {
             automationId_commentId: { automationId: automation.id, commentId },
           },
-          data: {
-            status: "PENDING",
-            errorMessage:
-              "Deferred: Instagram token is invalid. Reconnect the account, then re-serve.",
-          },
+          data: { status: "PENDING", errorMessage: HELD_DM_MESSAGE },
         })
         .catch(() => {});
       continue;
@@ -587,6 +584,25 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         automation.workspaceId,
         usage.periodStart
       );
+
+      // A 190 means Meta killed the session, not that this DM is bad. Hold it
+      // instead of failing it: the comment's private-reply slot is still
+      // unused, and reconnecting replays it (lib/ops/held-dms.ts). No rethrow,
+      // because BullMQ retries would only hit the same dead token.
+      if (error instanceof TokenExpiredError) {
+        await prisma.dmLog.update({
+          where: {
+            automationId_commentId: { automationId: automation.id, commentId },
+          },
+          data: {
+            status: "PENDING",
+            attempts: job.attemptsMade + 1,
+            errorMessage: HELD_DM_MESSAGE,
+          },
+        });
+        await noteTokenHealth(error, automation);
+        continue;
+      }
 
       await prisma.dmLog.update({
         where: {

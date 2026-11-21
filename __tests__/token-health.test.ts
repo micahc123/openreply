@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { store, mockGet, mockSet, mockDel, mockKeys, mockCreate } = vi.hoisted(() => {
+const { store, mockGet, mockSet, mockDel, mockKeys, mockCreate, mockNotify } = vi.hoisted(() => {
   const store = new Map<string, string>();
   return {
     store,
@@ -11,11 +11,12 @@ const { store, mockGet, mockSet, mockDel, mockKeys, mockCreate } = vi.hoisted(()
       store.set(k, v);
       return "OK";
     }),
-    mockDel: vi.fn(async (k: string) => store.delete(k)),
+    mockDel: vi.fn(async (...ks: string[]) => ks.filter((k) => store.delete(k)).length),
     mockKeys: vi.fn(async (p: string) =>
       [...store.keys()].filter((k) => k.startsWith(p.replace("*", "")))
     ),
     mockCreate: vi.fn(async () => ({})),
+    mockNotify: vi.fn(async () => true),
   };
 });
 
@@ -25,11 +26,13 @@ vi.mock("@/lib/queue/client", () => ({
 vi.mock("@/lib/db/client", () => ({
   prisma: { operationalEvent: { create: mockCreate } },
 }));
+vi.mock("@/lib/ops/notify", () => ({ notifyTokenDead: mockNotify }));
 
 import {
   recordTokenInvalid,
   clearTokenInvalid,
   getInvalidTokens,
+  getTokenInvalid,
   isTokenInvalid,
 } from "../lib/ops/token-health";
 
@@ -97,5 +100,57 @@ describe("fail-fast probe", () => {
   it("assumes healthy when Redis is unreachable", async () => {
     mockGet.mockRejectedValueOnce(new Error("redis down"));
     expect(await isTokenInvalid("acct_1")).toBe(false);
+  });
+});
+
+describe("persistent marker", () => {
+  // A dead session never heals on its own. The old 3 h TTL made a quiet dead
+  // account read as healthy again.
+  it("is written without a TTL", async () => {
+    await recordTokenInvalid(acct);
+    const markerWrite = mockSet.mock.calls.find((c) => c[0] === "health:token-invalid:acct_1");
+    expect(markerWrite).toBeDefined();
+    expect(markerWrite!.slice(2)).not.toContain("EX");
+  });
+
+  it("exposes since-when and the reason for one account", async () => {
+    await recordTokenInvalid({ ...acct, detectedBy: "probe" });
+    const marker = await getTokenInvalid("acct_1");
+    expect(marker).toMatchObject({ username: "keithai_", detectedBy: "probe" });
+    expect(Date.parse(marker!.since)).not.toBeNaN();
+    expect(await getTokenInvalid("acct_other")).toBeNull();
+  });
+
+  it("does not list its companion keys as extra dead accounts", async () => {
+    await recordTokenInvalid(acct);
+    expect(store.has("health:token-invalid:acct_1:notified")).toBe(true);
+    expect(await getInvalidTokens()).toHaveLength(1);
+  });
+
+  it("reports whether clearing removed a real marker", async () => {
+    expect(await clearTokenInvalid("acct_1")).toBe(false);
+    await recordTokenInvalid(acct);
+    expect(await clearTokenInvalid("acct_1")).toBe(true);
+    expect(store.size).toBe(0);
+  });
+});
+
+describe("dead-account alert", () => {
+  it("notifies once per outage, not once per failed send", async () => {
+    await recordTokenInvalid(acct);
+    await recordTokenInvalid(acct);
+    await recordTokenInvalid(acct);
+    expect(mockNotify).toHaveBeenCalledTimes(1);
+    expect(mockNotify).toHaveBeenCalledWith({
+      username: "keithai_",
+      message: "Error validating access token",
+    });
+  });
+
+  it("notifies again if the account dies again after a reconnect", async () => {
+    await recordTokenInvalid(acct);
+    await clearTokenInvalid("acct_1");
+    await recordTokenInvalid(acct);
+    expect(mockNotify).toHaveBeenCalledTimes(2);
   });
 });

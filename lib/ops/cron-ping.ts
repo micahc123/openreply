@@ -34,6 +34,13 @@ export const FOLLOWER_SNAPSHOT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 // cadence Instagram recommends for polling a container's status.
 export const PUBLISH_INTERVAL_MS = 60 * 1000;
 
+// app/api/cron/check-tokens: asks Meta whether each account's token still
+// works. Meta invalidates sessions on password changes and security resets,
+// unrelated to expiry, and before this nothing noticed until a DM failed.
+// Every 6 hours keeps a dead account from going unseen for long while staying
+// a handful of cheap calls a day.
+export const TOKEN_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
 // Derives a short label from the route path so worker logs stay
 // distinguishable between routes, e.g. "/api/cron/attach-next-reel" ->
 // "attach-next-reel".
