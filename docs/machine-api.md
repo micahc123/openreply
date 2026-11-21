@@ -34,13 +34,29 @@ curl -s $OPENREPLY_URL/api/automations/machine/accounts \
 { "success": true, "data": [
   { "id": "cm…", "instagramId": "1784…", "username": "keithai_", "name": "Keith",
     "workspaceId": "cm…", "tokenOk": true, "tokenProblem": null,
+    "tokenInvalidSince": null, "tokenInvalidReason": null,
     "tokenExpiresAt": "2026-11-28T…", "connectedAt": "2026-07-29T…" }
 ] }
 ```
 
 `tokenProblem` is one of `missing`, `expired` or `invalid`. `invalid` means
-Meta returned error 190. The fix is to **reconnect** the account. Do not click
-Disconnect first: disconnecting cascade-deletes its campaigns and DM history.
+Meta returned error 190 (password change or security reset), either to a DM
+send or to the worker's 6-hourly live check. It then also has
+`tokenInvalidSince` (when it was first seen dead) and `tokenInvalidReason`
+(Meta's message); both are `null` otherwise. The fix is to **reconnect** the
+account. Do not click Disconnect first: disconnecting cascade-deletes its
+campaigns and DM history.
+
+Add `?verify=1` to ask Meta about every token right now, before answering. It
+makes one `GET /me` call per account, 1.5 s apart, so it takes a few seconds per
+account. The response gains `verifiedAt`, and each account gains `tokenProbe`:
+`ok`, `invalid` or `unknown` (Meta unreachable or rate-limited, so the stored
+state is kept).
+
+```bash
+curl -s "$OPENREPLY_URL/api/automations/machine/accounts?verify=1" \
+  -H "Authorization: Bearer $AUTOMATION_API_KEY"
+```
 
 ## `POST /api/automations/machine/upsert`
 

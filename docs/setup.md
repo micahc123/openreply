@@ -88,7 +88,7 @@ Copy `.env.example` to `.env` for local work, or set these in Vercel and Railway
 | --- | --- |
 | `NEXTAUTH_URL` | Your public URL. Your Vercel domain in production, your tunnel URL locally. |
 | `NEXTAUTH_SECRET` | Random secret. `openssl rand -base64 32` |
-| `CRON_SECRET` | Random secret protecting the cron routes (token refresh and reel-attach). Shared between the web app and the worker, since the worker is what calls them. |
+| `CRON_SECRET` | Random secret protecting the cron routes (token refresh, token check, reel-attach and others). Shared between the web app and the worker, since the worker is what calls them. |
 | `ENCRYPTION_KEY` | 32-byte hex. `openssl rand -hex 32`. Encrypts Instagram tokens. Identical across web and worker. |
 | `DATABASE_URL` | PostgreSQL connection string. Public Railway URL on Vercel; internal on the worker. |
 | `REDIS_URL` | Redis connection string. Must support blocking commands, so an HTTP-only Redis will not work with BullMQ. |
@@ -107,6 +107,12 @@ Optional, web service only:
 | Variable | What it is |
 | --- | --- |
 | `AUTOMATION_API_KEY` | Turns on the bearer-key machine API that scripts use to create campaigns ([docs/machine-api.md](machine-api.md)). At least 32 characters: `openssl rand -hex 32`. If it's unset, those routes return 503. The worker doesn't need it. |
+
+Optional, web service AND worker:
+
+| Variable | What it is |
+| --- | --- |
+| `NOTIFY_WEBHOOK_URL` | Where to send a push alert when an Instagram account goes dead (Meta logged it out after a password change or security reset, error 190). Any URL that accepts a plain-text `POST` works; the easiest is an [ntfy.sh](https://ntfy.sh) topic such as `https://ntfy.sh/openreply-<random-string>` (subscribe to it in the ntfy app). One alert per outage, when the account first goes dead; reconnecting resets it. Set it on both services: the worker sees failed sends, the web app runs the token check. Unset means no alert, but the dashboard banner and `/api/health` still show it. |
 
 Optional, for tuning the polling reconciler (defaults are fine to start):
 
@@ -324,3 +330,30 @@ Meta scrutinizes automated-DM apps and often rejects the first submission, so bu
 - `.env` is gitignored. Keep it that way.
 - Rotate any secret that has been pasted anywhere it could be logged, including a chat with an AI assistant.
 - Instagram tokens are encrypted at rest with `ENCRYPTION_KEY`. Losing or changing it means every connected account has to reconnect.
+
+## When Instagram logs an account out
+
+Meta invalidates an account's session when its password changes or when it
+runs a security reset (often after a login from a new device, cloud phone or
+IP). Expiry has nothing to do with it, and no code can prevent it. What
+OpenReply does about it:
+
+- **Detects it.** The worker calls `/api/cron/check-tokens` about 2 minutes after
+  boot and then every 6 hours. That asks Meta `GET /me?fields=id` with each
+  account's token, one account every 1.5 s. Error 190 marks the account dead
+  until it is reconnected. A failed DM send marks it too.
+- **Shows it.** A red banner on every dashboard page lists dead accounts with a
+  Reconnect button. `/api/health` returns 503 and lists them under
+  `checks.tokens.invalid`, with `lastProbeAt`. The machine API reports
+  `tokenOk: false`, `tokenProblem: "invalid"` and `tokenInvalidSince`, and
+  `?verify=1` re-checks against Meta on demand.
+- **Alerts once** through `NOTIFY_WEBHOOK_URL`, if set.
+- **Holds the DMs.** Matching comments that arrive while the account is dead are
+  kept PENDING ("Held: Instagram token is invalid…") instead of failing. On
+  reconnect they are re-queued through the normal send path: one per comment,
+  never one a DM already went to, and only those under 7 days old (Meta's
+  private-reply window). Older ones are marked FAILED and logged.
+
+To fix: click **Reconnect** in the banner (or Settings, Connect) and log in as
+that account. Never click **Disconnect** first. It cascade-deletes the account's
+campaigns and DM history.
