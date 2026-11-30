@@ -187,6 +187,11 @@ It needs the `instagram_business_content_publish` permission on the Meta app
 reconnected once afterwards, so its token carries the permission. Reconnect,
 never Disconnect: disconnecting deletes the account's campaigns and queue.
 
+**Trial reels.** A `key` ending in `:trial` publishes as an Instagram trial reel
+(`trial_params={"graduation_strategy":"MANUAL"}`): shown to non-followers only and
+never graduated automatically. Trial reels don't appear in `/me/media`, so
+attach-next-reel never binds a pending campaign to one.
+
 Instagram Login has no upload endpoint; Instagram fetches the video from a
 public URL. So the file is uploaded here, served at an unguessable
 `/api/media/<token>/reel.mp4`, and deleted once the reel is live.

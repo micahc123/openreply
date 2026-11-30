@@ -181,7 +181,19 @@ export async function GET(request: NextRequest) {
     let insightsError: string | undefined;
     if (withInsights) {
       try {
-        media = await mediaWithInsights(decryptToken(account.accessToken), mediaLimit);
+        // Trial reels (key "…:trial") are not listed by /me/media: read them by id.
+        const trials = await prisma.scheduledPost.findMany({
+          where: {
+            instagramAccountId: account.id,
+            status: "PUBLISHED",
+            externalKey: { endsWith: ":trial" },
+            mediaId: { not: null },
+          },
+          select: { mediaId: true, publishedAt: true, permalink: true, caption: true },
+          orderBy: { publishedAt: "desc" },
+          take: 100,
+        });
+        media = await mediaWithInsights(decryptToken(account.accessToken), mediaLimit, trials);
       } catch (error) {
         insightsError = error instanceof Error ? error.message.slice(0, 200) : "insights failed";
       }
@@ -209,8 +221,28 @@ export async function GET(request: NextRequest) {
   );
 }
 
-async function mediaWithInsights(token: string, max: number) {
-  const list: InstagramMedia[] = await getAllUserMedia(token, max);
+type TrialPost = {
+  mediaId: string | null;
+  publishedAt: Date | null;
+  permalink: string | null;
+  caption: string;
+};
+
+async function mediaWithInsights(token: string, max: number, trials: TrialPost[] = []) {
+  const list: (InstagramMedia & { isTrial?: boolean })[] = await getAllUserMedia(token, max);
+  const listed = new Set(list.map((m) => m.id));
+  for (const t of trials) {
+    if (!t.mediaId || listed.has(t.mediaId)) continue;
+    list.push({
+      id: t.mediaId,
+      timestamp: t.publishedAt?.toISOString() ?? "",
+      permalink: t.permalink ?? undefined,
+      media_type: "VIDEO",
+      media_product_type: "REELS",
+      caption: t.caption,
+      isTrial: true,
+    } as InstagramMedia & { isTrial: boolean });
+  }
   const out = [];
   for (const m of list) {
     const metrics = m.media_product_type === "REELS" ? REEL_METRICS : FEED_METRICS;
@@ -231,6 +263,7 @@ async function mediaWithInsights(token: string, max: number) {
       likeCount: m.like_count ?? null,
       commentsCount: m.comments_count ?? null,
       insights,
+      ...(m.isTrial ? { isTrial: true } : {}),
       ...(error ? { insightsError: error } : {}),
     });
   }

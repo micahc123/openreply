@@ -8,6 +8,7 @@ const { mockPrisma, mockMedia, mockInsights } = vi.hoisted(() => ({
     dmLog: { groupBy: vi.fn() },
     linkClick: { groupBy: vi.fn() },
     followerSnapshot: { findMany: vi.fn() },
+    scheduledPost: { findMany: vi.fn() },
   },
   mockMedia: vi.fn(),
   mockInsights: vi.fn(),
@@ -26,6 +27,7 @@ const call = (qs = "", auth: string | null = `Bearer ${KEY}`) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockPrisma.scheduledPost.findMany.mockResolvedValue([]);
   vi.unstubAllEnvs();
   vi.stubEnv("AUTOMATION_API_KEY", KEY);
   mockPrisma.instagramAccount.findMany.mockResolvedValue([
@@ -88,6 +90,21 @@ describe("GET /api/automations/machine/stats", () => {
     expect(mockInsights.mock.calls[1][2]).toContain("follows");
     expect(acct.media[0].insights).toEqual({ views: 10, ig_reels_avg_watch_time: 4000 });
     expect(acct.media[1]).toEqual(expect.objectContaining({ insights: null, insightsError: "nope" }));
+  });
+
+  it("insights=1 also reads published trial reels, which /me/media does not list", async () => {
+    mockMedia.mockResolvedValue([
+      { id: "m1", timestamp: "2026-11-01T00:00:00+0000", media_type: "VIDEO", media_product_type: "REELS", caption: "hi" },
+    ]);
+    mockPrisma.scheduledPost.findMany.mockResolvedValue([
+      { mediaId: "t1", publishedAt: new Date("2026-11-03T00:00:00Z"), permalink: "https://ig/t1", caption: "trial" },
+      { mediaId: "m1", publishedAt: new Date("2026-11-01T00:00:00Z"), permalink: null, caption: "hi" },
+    ]);
+    mockInsights.mockResolvedValue({ views: 5 });
+    const [acct] = (await (await call("?insights=1&instagramUsername=@keithai_")).json()).data;
+    expect(acct.media.map((m: { id: string }) => m.id)).toEqual(["m1", "t1"]);
+    expect(acct.media[1]).toEqual(expect.objectContaining({ isTrial: true, permalink: "https://ig/t1", insights: { views: 5 } }));
+    expect(acct.media[0].isTrial).toBeUndefined();
   });
 
   it("404s an unknown account", async () => {

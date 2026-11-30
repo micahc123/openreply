@@ -140,6 +140,9 @@ async function startPost(post: DuePost, now: Date): Promise<keyof PublishRunResu
       videoUrl: mediaFileUrl(video.token, "video"),
       caption: post.caption,
       coverUrl: cover ? mediaFileUrl(cover.token, "cover") : undefined,
+      // A key ending in ":trial" (reelforge deck/trialqueue.mjs) publishes as a
+      // trial reel: non-followers only, never graduated automatically.
+      trial: post.externalKey.endsWith(":trial") ? "MANUAL" : undefined,
     });
   } catch (error) {
     if (isTransient(error) && attempt < MAX_ATTEMPTS) {

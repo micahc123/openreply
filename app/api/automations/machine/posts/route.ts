@@ -272,7 +272,10 @@ export async function GET(request: NextRequest) {
   });
 
   return NextResponse.json(
-    { success: true, data: posts.map(present) },
+    // `features.trialReels`: keys ending in ":trial" publish as trial reels
+    // (lib/publishing/publisher.ts). reelforge deck/trialqueue.mjs refuses to
+    // post until the deployed app reports it.
+    { success: true, features: { trialReels: true }, data: posts.map(present) },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

@@ -158,6 +158,17 @@ describe("publishDuePosts", () => {
     expect(body.get("share_to_feed")).toBe("true");
     expect(body.get("caption")).toBe("Comment crew and I'll send you the guide");
     expect(db.posts[0]).toMatchObject({ status: "PROCESSING", containerId: "container_9", attempts: 1 });
+    expect(body.get("trial_params")).toBeNull();
+  });
+
+  it("publishes a key ending in :trial as a manual trial reel", async () => {
+    db.posts = [post({ externalKey: "ai-job-crew:trial" })];
+    replies.push(() => ({ json: { id: "container_9" } }));
+
+    await publishDuePosts(NOW);
+
+    const body = new URLSearchParams(calls[0].body);
+    expect(JSON.parse(body.get("trial_params") ?? "null")).toEqual({ graduation_strategy: "MANUAL" });
   });
 
   it("waits while Instagram is still processing", async () => {

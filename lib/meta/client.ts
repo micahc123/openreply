@@ -782,7 +782,14 @@ export type ContainerStatusCode =
 export async function createReelContainer(
   accessToken: string,
   igUserId: string,
-  reel: { videoUrl: string; caption: string; coverUrl?: string; shareToFeed?: boolean }
+  reel: {
+    videoUrl: string;
+    caption: string;
+    coverUrl?: string;
+    shareToFeed?: boolean;
+    /** Publish as a trial reel (shown to non-followers only). MANUAL = it stays a trial. */
+    trial?: "MANUAL" | "SS_PERFORMANCE";
+  }
 ): Promise<string> {
   const body = new URLSearchParams({
     media_type: "REELS",
@@ -791,6 +798,7 @@ export async function createReelContainer(
     share_to_feed: String(reel.shareToFeed ?? true),
   });
   if (reel.coverUrl) body.set("cover_url", reel.coverUrl);
+  if (reel.trial) body.set("trial_params", JSON.stringify({ graduation_strategy: reel.trial }));
 
   const response = await fetch(`${instagramGraphBase()}/${igUserId}/media`, {
     method: "POST",
