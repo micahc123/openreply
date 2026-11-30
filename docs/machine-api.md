@@ -58,6 +58,26 @@ curl -s "$OPENREPLY_URL/api/automations/machine/accounts?verify=1" \
   -H "Authorization: Bearer $AUTOMATION_API_KEY"
 ```
 
+## `GET /api/automations/machine/stats`
+
+Read-only campaign and follower numbers for a script that keeps its own per-reel table
+(reelforge `deck/insights.mjs` joins them onto every reel). Never returns a token.
+
+```bash
+curl -H "Authorization: Bearer $AUTOMATION_API_KEY" "$OPENREPLY_URL/api/automations/machine/stats"
+curl -H "Authorization: Bearer $AUTOMATION_API_KEY" "$OPENREPLY_URL/api/automations/machine/stats?instagramUsername=keithai_&insights=1&mediaLimit=200"
+```
+
+Per account: `followerSnapshots` (`date`, `followers`, `backfilled`), `posts` (one per Instagram media id a
+campaign is bound to: `dmSends` (status SENT), `dmFailed`, `dmTotal`, `linkClicks`, `firstDmAt`, `lastDmAt`,
+`keywords`) and `unattributed` (the same counts for match-any-post campaigns, which have no media id).
+
+`insights=1` (needs `instagramUsername`) also returns `media`: the account's latest `mediaLimit` items
+(default 100, max 500) with Meta's per-media insights (`views`, `reach`, `likes`, `comments`, `shares`,
+`saved`, `total_interactions`, and `ig_reels_avg_watch_time` / `ig_reels_video_view_total_time` in ms for
+reels, `follows` / `profile_visits` for feed posts). One Meta call per item; an item that fails carries
+`insightsError` and the rest still return.
+
 ## `POST /api/automations/machine/upsert`
 
 Creates or updates **one** campaign. A campaign is identified by
