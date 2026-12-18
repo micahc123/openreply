@@ -39,6 +39,14 @@ import {
   renderMessageWithoutLink,
 } from "@/lib/tracking/message";
 
+// Public comment replies are off for every account unless the server sets
+// ALLOW_PUBLIC_REPLIES=1. Two accounts were suspended in Dec 2026 after
+// hundreds of identical public replies, and campaign scripts kept turning the
+// per-campaign flag back on, so the worker no longer trusts the flag alone.
+export function publicRepliesAllowed(enabled: boolean): boolean {
+  return enabled && process.env.ALLOW_PUBLIC_REPLIES === "1";
+}
+
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
 function formatError(error: unknown): string {
@@ -180,7 +188,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // already sent but whose public reply never posted (e.g. it hit a rate
     // limit) must still come back so the public reply can be retried.
     if (existingLog?.status === "SKIPPED_PLAN_LIMIT") continue;
-    if (alreadyDmd && (alreadyPublicReplied || !automation.publicReplyEnabled)) {
+    if (
+      alreadyDmd &&
+      (alreadyPublicReplied || !publicRepliesAllowed(automation.publicReplyEnabled))
+    ) {
       continue;
     }
 
@@ -302,7 +313,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           ? [automation.publicReplyMessage]
           : [];
     if (
-      automation.publicReplyEnabled &&
+      publicRepliesAllowed(automation.publicReplyEnabled) &&
       replyPool.length > 0 &&
       !existingLog?.publicReplySentAt
     ) {

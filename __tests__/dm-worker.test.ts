@@ -129,7 +129,7 @@ vi.mock("bullmq", () => {
   };
 });
 
-import { createDMWorker } from "../lib/queue/dm-worker";
+import { createDMWorker, publicRepliesAllowed } from "../lib/queue/dm-worker";
 
 const usagePeriodStart = new Date("2026-05-01T00:00:00.000Z");
 
@@ -805,5 +805,18 @@ describe("DM Worker — Full Pipeline", () => {
       "commenter_999",
       "Hey commenter_user! Here is the link: https://example.com"
     );
+  });
+});
+
+describe("public replies kill switch", () => {
+  it("stays off even when a campaign enables it, unless the server allows it", () => {
+    const prev = process.env.ALLOW_PUBLIC_REPLIES;
+    delete process.env.ALLOW_PUBLIC_REPLIES;
+    expect(publicRepliesAllowed(true)).toBe(false);
+    process.env.ALLOW_PUBLIC_REPLIES = "1";
+    expect(publicRepliesAllowed(true)).toBe(true);
+    expect(publicRepliesAllowed(false)).toBe(false);
+    if (prev === undefined) delete process.env.ALLOW_PUBLIC_REPLIES;
+    else process.env.ALLOW_PUBLIC_REPLIES = prev;
   });
 });
