@@ -384,7 +384,11 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 
     let rateLimit;
     try {
-      rateLimit = await reserveDMSlot(instagramAccountId, requeueAttempt);
+      rateLimit = await reserveDMSlot(
+        instagramAccountId,
+        requeueAttempt,
+        Date.now() - (job.data.firstQueuedAt ?? Date.now())
+      );
     } catch (error) {
       await releaseWorkspaceDMReservation(
         automation.workspaceId,
@@ -424,7 +428,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           data: {
             status: "SKIPPED_RATE_LIMIT",
             matchedKeyword: matchResult.matchedKeyword,
-            errorMessage: "Hourly Instagram DM rate limit reached",
+            errorMessage: "DM waited over 36 h for a slot under the hourly cap",
           },
         });
         continue;
@@ -441,7 +445,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           data: {
             status: "PENDING",
             matchedKeyword: matchResult.matchedKeyword,
-            errorMessage: "Hourly rate limit hit; retry scheduled",
+            errorMessage: "Spaced out under the hourly DM cap; retry scheduled",
           },
         });
 
@@ -450,6 +454,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           {
             ...job.data,
             requeueAttempt: requeueAttempt + 1,
+            firstQueuedAt: job.data.firstQueuedAt ?? Date.now(),
           },
           {
             delay: rateLimit.requeueDelayMs,

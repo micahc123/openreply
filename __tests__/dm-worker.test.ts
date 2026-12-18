@@ -303,7 +303,7 @@ describe("DM Worker — Full Pipeline", () => {
       true
     );
     expect(mockReserveWorkspaceDMSend).toHaveBeenCalledWith("workspace_123");
-    expect(mockReserveDMSlot).toHaveBeenCalledWith("ig_456", 0);
+    expect(mockReserveDMSlot).toHaveBeenCalledWith("ig_456", 0, 0);
     expect(mockDecryptToken).toHaveBeenCalledWith("encrypted_token_abc");
     expect(mockSendPrivateReply).toHaveBeenCalledWith(
       "decrypted_token",
@@ -448,6 +448,7 @@ describe("DM Worker — Full Pipeline", () => {
       expect.objectContaining({
         commentId: "comment_555",
         requeueAttempt: 1,
+        firstQueuedAt: expect.any(Number),
       }),
       expect.objectContaining({
         delay: 1800000,

@@ -1,28 +1,36 @@
 /**
  * Rate Limiter
  *
- * Redis-based rate limiter for Instagram private replies.
+ * Redis-based limiter for Instagram private replies (the cold DM sent in
+ * answer to a comment).
  *
- * Meta documents 750 private replies per hour per Instagram professional
- * account for comments on posts and reels. This limiter runs deliberately
- * below that limit (see RATE_LIMIT_MAX) to provide headroom: Meta may throttle
- * before the documented limit, and other API calls on the same account share
- * the same bucket. Exceeding even our reduced cap risks 429s and app-level
- * restrictions, so the worker requeues rather than pushing through.
- * https://developers.facebook.com/docs/graph-api/overview/rate-limiting/
+ * Meta documents 750 private replies per hour, but two of our accounts were
+ * suspended in Dec 2026 right after a viral reel while sending 70-80 DMs an
+ * hour (plus public replies). Volume that bursty reads as a spam bot, so the
+ * cap is now a human-looking pace: at most DM_HOURLY_CAP (default 20) per
+ * account per hour, and at least DM_MIN_GAP_SEC (default 90 s) between two
+ * sends. Blocked DMs are requeued with jitter, so a viral reel's DMs go out
+ * spread over the next day instead of in one burst. A DM still blocked after
+ * MAX_QUEUE_AGE_MS (36 h) is skipped.
  */
 
 import Redis from "ioredis";
 
-// Meta documents 750 private replies/hour per account for post and reel
-// comments. We run at 600 to keep headroom: Meta may throttle before the
-// documented limit, and other calls on the same account share the bucket.
-// Pinned by __tests__/rate-limiter.test.ts so an upstream merge cannot
-// silently restore 750.
-const RATE_LIMIT_MAX = 600;
+function envInt(name: string, fallback: number): number {
+  const v = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+// Pinned by __tests__/rate-limiter.test.ts.
+const RATE_LIMIT_MAX = envInt("DM_HOURLY_CAP", 20);
 const RATE_LIMIT_WINDOW = 3600; // 1 hour in seconds
-const REQUEUE_DELAY_MS = 30 * 60 * 1000; // 30 minutes
-const MAX_REQUEUE_ATTEMPTS = 3;
+const MIN_GAP_MS = envInt("DM_MIN_GAP_SEC", 90) * 1000;
+const REQUEUE_DELAY_MS = 30 * 60 * 1000; // fallback when Redis gives no TTL
+const HOURLY_JITTER_MS = 40 * 60 * 1000; // spread retries over the next window
+const GAP_JITTER_MS = 4 * 60 * 1000;
+const MAX_QUEUE_AGE_MS = 36 * 60 * 60 * 1000;
+// Safety net only; the age limit is what normally ends a DM's retries.
+const MAX_REQUEUE_ATTEMPTS = 400;
 
 let redis: Redis | null = null;
 
@@ -45,21 +53,34 @@ export interface RateLimitResult {
   reserved: boolean;
 }
 
+// Returns {allowed, count, waitMs}. Blocks when the hourly counter is full
+// (waitMs = time until the window resets) or when the last send on this
+// account was less than the minimum gap ago (waitMs = rest of the gap).
 const RESERVE_DM_SLOT_SCRIPT = `
 local current = tonumber(redis.call("GET", KEYS[1]) or "0")
 local max = tonumber(ARGV[1])
 local ttl = tonumber(ARGV[2])
+local gap = tonumber(ARGV[3])
 
 if current >= max then
-  return {0, current, 0}
+  local left = redis.call("PTTL", KEYS[1])
+  return {0, current, left}
+end
+
+local gapLeft = redis.call("PTTL", KEYS[2])
+if gapLeft > 0 then
+  return {0, current, gapLeft}
 end
 
 local next_count = redis.call("INCR", KEYS[1])
 if next_count == 1 then
   redis.call("EXPIRE", KEYS[1], ttl)
 end
+if gap > 0 then
+  redis.call("SET", KEYS[2], "1", "PX", gap)
+end
 
-return {1, next_count, max - next_count}
+return {1, next_count, 0}
 `;
 
 function toScriptNumber(value: unknown): number {
@@ -68,11 +89,24 @@ function toScriptNumber(value: unknown): number {
   return 0;
 }
 
+function jitter(maxMs: number): number {
+  return Math.floor(Math.random() * maxMs);
+}
+
+/**
+ * Result for a blocked DM. `waitMs` is how long until a slot can open;
+ * `hourly` says which limit blocked it (hourly cap vs minimum gap), which
+ * decides how widely the retry is spread. `ageMs` is how long this DM has
+ * already been waiting.
+ */
 function blockedResult(
   count: number,
-  requeueAttempt: number
+  requeueAttempt: number,
+  waitMs = REQUEUE_DELAY_MS,
+  hourly = true,
+  ageMs = 0
 ): RateLimitResult {
-  if (requeueAttempt >= MAX_REQUEUE_ATTEMPTS) {
+  if (requeueAttempt >= MAX_REQUEUE_ATTEMPTS || ageMs > MAX_QUEUE_AGE_MS) {
     return {
       allowed: false,
       currentCount: count,
@@ -84,12 +118,13 @@ function blockedResult(
     };
   }
 
+  const base = waitMs > 0 ? waitMs : REQUEUE_DELAY_MS;
   return {
     allowed: false,
     currentCount: count,
     remainingDMs: 0,
     shouldRequeue: true,
-    requeueDelayMs: REQUEUE_DELAY_MS,
+    requeueDelayMs: base + jitter(hourly ? HOURLY_JITTER_MS : GAP_JITTER_MS),
     shouldSkip: false,
     reserved: false,
   };
@@ -116,29 +151,7 @@ export async function checkRateLimit(
   const count = currentCount ? parseInt(currentCount, 10) : 0;
 
   if (count >= RATE_LIMIT_MAX) {
-    // Over the limit
-    if (requeueAttempt >= MAX_REQUEUE_ATTEMPTS) {
-      // Exceeded max requeue attempts — skip this DM
-      return {
-        allowed: false,
-        currentCount: count,
-        remainingDMs: 0,
-        shouldRequeue: false,
-        requeueDelayMs: 0,
-        shouldSkip: true,
-        reserved: false,
-      };
-    }
-
-    return {
-      allowed: false,
-      currentCount: count,
-      remainingDMs: 0,
-      shouldRequeue: true,
-      requeueDelayMs: REQUEUE_DELAY_MS,
-      shouldSkip: false,
-      reserved: false,
-    };
+    return blockedResult(count, requeueAttempt);
   }
 
   return {
@@ -159,31 +172,41 @@ export async function checkRateLimit(
  */
 export async function reserveDMSlot(
   instagramAccountId: string,
-  requeueAttempt: number = 0
+  requeueAttempt: number = 0,
+  ageMs: number = 0
 ): Promise<RateLimitResult> {
   const client = getRedis();
   const key = `rate:dm:${instagramAccountId}`;
+  const gapKey = `rate:dm:gap:${instagramAccountId}`;
 
   const result = await client.eval(
     RESERVE_DM_SLOT_SCRIPT,
-    1,
+    2,
     key,
+    gapKey,
     RATE_LIMIT_MAX,
-    RATE_LIMIT_WINDOW
+    RATE_LIMIT_WINDOW,
+    MIN_GAP_MS
   );
   const values = Array.isArray(result) ? result : [];
   const allowedFlag = toScriptNumber(values[0]);
   const count = toScriptNumber(values[1]);
-  const remaining = toScriptNumber(values[2]);
+  const waitMs = toScriptNumber(values[2]);
 
   if (allowedFlag !== 1) {
-    return blockedResult(count, requeueAttempt);
+    return blockedResult(
+      count,
+      requeueAttempt,
+      waitMs,
+      count >= RATE_LIMIT_MAX,
+      ageMs
+    );
   }
 
   return {
     allowed: true,
     currentCount: count,
-    remainingDMs: remaining,
+    remainingDMs: Math.max(0, RATE_LIMIT_MAX - count),
     shouldRequeue: false,
     requeueDelayMs: 0,
     shouldSkip: false,
@@ -226,4 +249,11 @@ export async function resetRateLimit(
 }
 
 // Export constants for use in tests
-export { RATE_LIMIT_MAX, RATE_LIMIT_WINDOW, REQUEUE_DELAY_MS, MAX_REQUEUE_ATTEMPTS };
+export {
+  RATE_LIMIT_MAX,
+  RATE_LIMIT_WINDOW,
+  REQUEUE_DELAY_MS,
+  MAX_REQUEUE_ATTEMPTS,
+  MIN_GAP_MS,
+  MAX_QUEUE_AGE_MS,
+};

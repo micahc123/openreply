@@ -30,6 +30,8 @@ export interface ProcessCommentJob {
   commenterName?: string;
   mediaId: string;
   requeueAttempt?: number;
+  // When the DM was first held back by the rate limit (ms epoch).
+  firstQueuedAt?: number;
   // Which path enqueued this comment. Recorded in the shared ProcessedComment
   // dedup store so the reconciler can tell webhook- from polling-caught comments.
   source?: CommentSource;

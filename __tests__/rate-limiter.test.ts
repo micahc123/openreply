@@ -32,6 +32,9 @@ import {
   incrementDMCounter,
   reserveDMSlot,
   RATE_LIMIT_MAX,
+  MAX_REQUEUE_ATTEMPTS,
+  MIN_GAP_MS,
+  MAX_QUEUE_AGE_MS,
 } from "../lib/utils/rate-limiter";
 
 beforeEach(() => {
@@ -40,13 +43,13 @@ beforeEach(() => {
 
 describe("checkRateLimit", () => {
   it("should allow when count is below limit", async () => {
-    mockGet.mockResolvedValue("50");
+    mockGet.mockResolvedValue("5");
 
     const result = await checkRateLimit("account_123");
 
     expect(result.allowed).toBe(true);
-    expect(result.currentCount).toBe(50);
-    expect(result.remainingDMs).toBe(RATE_LIMIT_MAX - 50);
+    expect(result.currentCount).toBe(5);
+    expect(result.remainingDMs).toBe(RATE_LIMIT_MAX - 5);
     expect(result.shouldRequeue).toBe(false);
     expect(result.shouldSkip).toBe(false);
     expect(result.reserved).toBe(false);
@@ -75,7 +78,7 @@ describe("checkRateLimit", () => {
   it("should skip after max requeue attempts", async () => {
     mockGet.mockResolvedValue(String(RATE_LIMIT_MAX));
 
-    const result = await checkRateLimit("account_123", 3);
+    const result = await checkRateLimit("account_123", MAX_REQUEUE_ATTEMPTS);
 
     expect(result.allowed).toBe(false);
     expect(result.shouldRequeue).toBe(false);
@@ -85,25 +88,27 @@ describe("checkRateLimit", () => {
 
 describe("reserveDMSlot", () => {
   it("should atomically reserve a slot when below the hourly cap", async () => {
-    mockEval.mockResolvedValue([1, 51, 139]);
+    mockEval.mockResolvedValue([1, 5, 0]);
 
     const result = await reserveDMSlot("account_123");
 
     expect(mockEval).toHaveBeenCalledWith(
       expect.any(String),
-      1,
+      2,
       "rate:dm:account_123",
+      "rate:dm:gap:account_123",
       RATE_LIMIT_MAX,
-      3600
+      3600,
+      MIN_GAP_MS
     );
     expect(result.allowed).toBe(true);
     expect(result.reserved).toBe(true);
-    expect(result.currentCount).toBe(51);
-    expect(result.remainingDMs).toBe(139);
+    expect(result.currentCount).toBe(5);
+    expect(result.remainingDMs).toBe(RATE_LIMIT_MAX - 5);
   });
 
   it("should recommend requeue when the atomic reserve is denied", async () => {
-    mockEval.mockResolvedValue([0, RATE_LIMIT_MAX, 0]);
+    mockEval.mockResolvedValue([0, RATE_LIMIT_MAX, 20 * 60 * 1000]);
 
     const result = await reserveDMSlot("account_123", 0);
 
@@ -111,12 +116,34 @@ describe("reserveDMSlot", () => {
     expect(result.reserved).toBe(false);
     expect(result.shouldRequeue).toBe(true);
     expect(result.shouldSkip).toBe(false);
+    // waits for the window to reset, plus up to 40 min of spread
+    expect(result.requeueDelayMs).toBeGreaterThanOrEqual(20 * 60 * 1000);
+    expect(result.requeueDelayMs).toBeLessThan(60 * 60 * 1000);
+  });
+
+  it("spaces sends out: a gap block retries within minutes", async () => {
+    mockEval.mockResolvedValue([0, 3, 45_000]);
+
+    const result = await reserveDMSlot("account_123", 0);
+
+    expect(result.shouldRequeue).toBe(true);
+    expect(result.requeueDelayMs).toBeGreaterThanOrEqual(45_000);
+    expect(result.requeueDelayMs).toBeLessThan(45_000 + 4 * 60 * 1000);
+  });
+
+  it("skips a DM that has waited longer than the queue age limit", async () => {
+    mockEval.mockResolvedValue([0, RATE_LIMIT_MAX, 60_000]);
+
+    const result = await reserveDMSlot("account_123", 5, MAX_QUEUE_AGE_MS + 1);
+
+    expect(result.shouldRequeue).toBe(false);
+    expect(result.shouldSkip).toBe(true);
   });
 
   it("should skip after max requeue attempts", async () => {
     mockEval.mockResolvedValue(["0", String(RATE_LIMIT_MAX), "0"]);
 
-    const result = await reserveDMSlot("account_123", 3);
+    const result = await reserveDMSlot("account_123", MAX_REQUEUE_ATTEMPTS);
 
     expect(result.allowed).toBe(false);
     expect(result.shouldRequeue).toBe(false);
@@ -136,15 +163,19 @@ describe("incrementDMCounter", () => {
 });
 
 describe("rate limit ceiling", () => {
-  // Deliberate value pin. Every other assertion in this file derives from
-  // RATE_LIMIT_MAX and so survives any change to it. This test exists to fail
-  // loudly if an upstream merge restores Meta's raw documented 750, which
-  // leaves no headroom for throttling or for other calls sharing the bucket.
-  it("keeps headroom under Meta's documented 750/hour ceiling", () => {
-    expect(RATE_LIMIT_MAX).toBe(600);
+  // Deliberate value pins. Two accounts were suspended in Dec 2026 while
+  // sending 70-80 DMs an hour after a viral reel; the cap is a human pace.
+  // Fails loudly if an upstream merge restores Meta's raw 600-750/hour.
+  it("caps cold DMs at 20 an hour per account", () => {
+    expect(RATE_LIMIT_MAX).toBe(20);
   });
 
-  it("still allows well above real daily volume", () => {
-    expect(RATE_LIMIT_MAX * 24).toBeGreaterThan(10_000);
+  it("keeps at least 90 s between two sends", () => {
+    expect(MIN_GAP_MS).toBe(90_000);
+  });
+
+  it("still clears a viral reel's DMs within the queue age limit", () => {
+    // ~700 keyword comments in a day at 20/hour = 35 h
+    expect(RATE_LIMIT_MAX * (MAX_QUEUE_AGE_MS / 3_600_000)).toBeGreaterThanOrEqual(700);
   });
 });
